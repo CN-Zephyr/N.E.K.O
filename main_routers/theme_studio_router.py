@@ -47,13 +47,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from main_routers.config_router._shared import check_config_mutation_request
 from main_routers.cookies_login_router import verify_local_access
 from theme_studio import (
     backgrounds_dir,
     entries,
+    get_render_snapshot_async,
     get_theme_document_async,
     library_dir,
     presets_dir,
@@ -100,9 +101,16 @@ async def _safe_file(directory: Path, filename: str) -> Path:
 
 
 @router.get("/theme.json")
-async def get_theme_json() -> JSONResponse:
-    """Current palette; the loader and the panel both read this endpoint."""
-    return _no_store(await get_theme_document_async())
+async def get_theme_json(request: Request, render: bool = False) -> Response:
+    """Return the editable palette, or a conditional render-only snapshot."""
+    if not render:
+        return _no_store(await get_theme_document_async())
+    body, etag = await get_render_snapshot_async()
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    tags = request.headers.get("if-none-match", "").split(",")
+    if any(tag.strip().removeprefix("W/") in (etag, "*") for tag in tags):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.get("/palette")

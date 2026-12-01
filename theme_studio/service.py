@@ -1603,6 +1603,7 @@ class ThemeStudioService(NekoPluginBase):
         #: Writable data directory: theme.json / themes / backgrounds / presets cache / exports.
         self.data_dir = Path(data_dir) if data_dir else _default_data_dir()
         self.theme_path = self.data_dir / "theme.json"
+        self._render_snapshot: tuple[tuple, bytes, str] | None = None
         #: State of the background thread that switches themes by time of day.
         self._schedule_lock = threading.Lock()
         self._schedule_stop_event = threading.Event()
@@ -1731,7 +1732,9 @@ class ThemeStudioService(NekoPluginBase):
             payload["loader_version"] = meta["loader_version"]
         return payload
 
-    def _with_material_vars(self, palette: dict[str, Any]) -> dict[str, Any]:
+    def _with_material_vars(
+        self, palette: dict[str, Any], *, normalized: bool = False
+    ) -> dict[str, Any]:
         """Copy the palette and attach the **compiled material variables** (not persisted, purely derived).
 
         Why this is not the source of truth: ``materials`` is the single source
@@ -1746,8 +1749,11 @@ class ThemeStudioService(NekoPluginBase):
         the material CSS fully inert.
         """
         payload = dict(palette)
-        raw_materials = payload.get("materials")
-        clean, _warnings = _materials.normalize_materials(raw_materials)
+        clean = (
+            palette["materials"]
+            if normalized
+            else _materials.normalize_materials(payload.get("materials"))[0]
+        )
         payload["materials"] = clean
         if clean.get("enabled"):
             light, dark = _materials.compile_materials(clean)
@@ -1758,6 +1764,39 @@ class ThemeStudioService(NekoPluginBase):
             payload["material_vars"] = {"light": {}, "dark": {}}
             payload["material_attrs"] = {}
         return payload
+
+    def _render_file_signature(self) -> tuple[int, ...] | None:
+        try:
+            stat = self.theme_path.stat()
+        except OSError:
+            return None
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    def render_snapshot(self) -> tuple[bytes, str]:
+        """Return the runtime-only JSON and its ETag, shared across window polls."""
+        with _WRITE_LOCK:
+            signature = self._render_file_signature()
+            meta = {key: value for key, value in self._asset_meta().items() if value}
+            key = (signature, tuple(sorted(meta.items())))
+            cached = self._render_snapshot
+            if signature is not None and cached is not None and cached[0] == key:
+                return cached[1], cached[2]
+
+            try:
+                palette = self._read_unlocked(strict=True)
+            except _ThemeUnreadable:
+                palette = default_palette()
+                signature = None
+            payload = self._with_material_vars(palette, normalized=True)
+            payload.pop("materials")
+            payload.update(meta)
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+            if signature is not None and signature == self._render_file_signature():
+                self._render_snapshot = (key, body, etag)
+            else:
+                self._render_snapshot = None
+            return body, etag
 
     def _with_material_cache(self, palette: dict[str, Any]) -> dict[str, Any]:
         """Attach compiled materials to the **persisted** payload (a cache mirror, not the source of truth).

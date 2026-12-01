@@ -8292,6 +8292,22 @@ function initQuickPresets() {
 /* ===== BATCH3_END ===== */
 
 function wireEvents() {
+  var windowDrift = $('device-window-drift');
+  if (windowDrift) {
+    var driftKey = 'neko.themeStudio.windowDrift';
+    var driftStorage = libraryStorage();
+    var syncDrift = function () {
+      windowDrift.checked = libStorageRead(driftStorage, driftKey) === '1';
+    };
+    windowDrift.disabled = !driftStorage;
+    syncDrift();
+    windowDrift.addEventListener('change', function () {
+      if (!libStorageWrite(driftStorage, driftKey, windowDrift.checked ? '1' : '0')) syncDrift();
+    });
+    window.addEventListener('storage', function (event) {
+      if (event.key === driftKey || event.key === null) syncDrift();
+    });
+  }
   $('mode-light').addEventListener('click', function () { setMode('light'); });
   $('mode-dark').addEventListener('click', function () { setMode('dark'); });
   // Tab-style controls switch with Left/Right arrow keys by convention

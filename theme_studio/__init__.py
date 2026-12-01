@@ -59,6 +59,7 @@ __all__ = [
     "backgrounds_dir",
     "data_dir",
     "entries",
+    "get_render_snapshot_async",
     "get_service",
     "get_theme_document",
     "get_theme_document_async",
@@ -297,7 +298,7 @@ def _clean_kwargs(fn: Any, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_theme_document() -> dict[str, Any]:
-    """Palette document polled by the loader (blocking; see the async variant).
+    """Full palette for the editor and API callers (blocking; see the async variant).
 
     Same shape as the ``get_theme`` entry: compiled material variables and
     attributes are attached, otherwise windows would never see materials
@@ -305,7 +306,7 @@ def get_theme_document() -> dict[str, Any]:
     fingerprints are attached for the loader's stylesheet / self-upgrade checks.
     """
     service = startup_service()
-    palette = service._with_material_vars(service._read_unlocked())  # noqa: SLF001
+    palette = service._with_material_vars(service._read_unlocked(), normalized=True)  # noqa: SLF001
     try:
         palette = service._with_asset_meta(palette)  # noqa: SLF001
     except Exception as exc:  # noqa: BLE001
@@ -316,6 +317,12 @@ def get_theme_document() -> dict[str, Any]:
 async def get_theme_document_async() -> dict[str, Any]:
     """:func:`get_theme_document` run in a worker thread."""
     return await asyncio.to_thread(get_theme_document)
+
+
+async def get_render_snapshot_async() -> tuple[bytes, str]:
+    """Read the cached render JSON without blocking the application event loop."""
+    service = await startup_service_async()
+    return await asyncio.to_thread(service.render_snapshot)
 
 
 def data_dir() -> Path:

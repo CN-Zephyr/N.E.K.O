@@ -9726,6 +9726,7 @@
             },
             "editor": {
                 "aria": "Editor de variáveis",
+                "windowDrift": "Animação do fundo da janela (neste dispositivo)",
                 "closeNotice": "Fechar aviso",
                 "noMatch": "Nenhuma variável corresponde. Tente outra palavra-chave ou desative “Só alterações”."
             },

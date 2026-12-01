@@ -30,7 +30,7 @@
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
     // Refresh caches after merging PNGTuber locale keys (#4178) with unified free-agent quota copy.
-    const LOCALE_VERSION = '2026-12-01-merge-free-agent-quota-pngtuber';
+    const LOCALE_VERSION = '2026-12-01-theme-studio-device-motion';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

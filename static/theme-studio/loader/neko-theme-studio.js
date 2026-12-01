@@ -39,6 +39,7 @@
   var PLUGIN_ID = 'neko_theme_studio';
   var STYLE_ID = 'nts-dynamic';
   var CACHE_KEY = 'neko.themeStudio.palette';
+  var WINDOW_DRIFT_KEY = 'neko.themeStudio.windowDrift';
   // Self-check snapshot key: see persistSnapshot() at the end of the file.
   var SNAPSHOT_KEY = 'neko.themeStudio.lastDiagnose';
   // Built into the app: the palette API is same-origin with the window; no plugin
@@ -209,7 +210,8 @@
   //          active or starting (window.isRecording / isMicStarting / window.appState).
   //   1.6.62 Preserve role-specific palette bubble backgrounds and gradients beneath
   //          material layers so dark user bubbles keep contrast and colour edits work.
-  var SCRIPT_VERSION = '1.6.62';
+  //   1.6.63 Pause blur while chat scrolls; use local motion and conditional render snapshots.
+  var SCRIPT_VERSION = '1.6.63';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -1790,6 +1792,12 @@
     '      -webkit-backdrop-filter: none !important;',
     '      backdrop-filter: none !important;',
     '}',
+    '/* Scrolling invalidates the window and per-bubble backdrop layers. Keep the material paints and restore blur after scrolling. */',
+    ':root[data-nts-mt]:root:root:root:root body .chat-window:has(.message-list[data-nts-mt-scrolling]),',
+    ':root[data-nts-mt]:root:root:root:root body .message-list[data-nts-mt-scrolling] :is(.message-bubble-user, .message-bubble-assistant, .message-bubble-tool, .message-bubble-system) {',
+    '  -webkit-backdrop-filter: none !important;',
+    '  backdrop-filter: none !important;',
+    '}',
 
     '/* ---- Buttons: small, so no noise/light tracking; only base colour/border/radius/shadow ---- */',
     ':root[data-nts-mt]:root:root body .composer-icon-button,',
@@ -1856,6 +1864,10 @@
     '  background-position: 50% 50% !important;',
     '  animation: var(--nts-mt-anim-x, none) !important;',
     '  will-change: var(--nts-mt-will-change, auto) !important;',
+    '}',
+    ':root[data-nts-mt]:not([data-nts-window-drift]):root:root:root:root:root body .chat-window::after {',
+    '  animation: none !important;',
+    '  will-change: auto !important;',
     '}',
     '@keyframes nts-mt-drift-x {',
     '  0%, 100% { transform: translateX(0); }',
@@ -2248,10 +2260,24 @@
     scheduleGlassSpecular();
   }
 
+  var GLASS_SCROLL_SETTLE_MS = 160;
+  var materialScrollTimers = new WeakMap();
+
   // Scrolling moves "surfaces" under a still pointer; scroll does not bubble, so
   // the capture phase is used to catch nested scroll containers.
-  function onGlassScroll() {
+  function onGlassScroll(event) {
     var root = document.documentElement;
+    var list = event && event.target;
+    if (list && list.classList && list.classList.contains('message-list')
+        && root && root.hasAttribute(MT_ATTR) && root.getAttribute(MT_QUALITY_ATTR) !== 'saver') {
+      var previous = materialScrollTimers.get(list);
+      if (previous === undefined) list.setAttribute('data-nts-mt-scrolling', '');
+      else clearTimeout(previous);
+      materialScrollTimers.set(list, setTimeout(function () {
+        list.removeAttribute('data-nts-mt-scrolling');
+        materialScrollTimers.delete(list);
+      }, GLASS_SCROLL_SETTLE_MS));
+    }
     /* Non-glass themes do not write --nts-scroll-k: the variable only drives glass
      * specular settling, writing it triggers a full-page style recalc, and
      * scrolling is high-frequency for normal themes. Reset it to 0 once when
@@ -2267,7 +2293,7 @@
     if (glassScrollTimer) clearTimeout(glassScrollTimer);
     glassScrollTimer = setTimeout(function () {
       if (root && root.style) root.style.setProperty('--nts-scroll-k', '0');
-    }, 160);
+    }, GLASS_SCROLL_SETTLE_MS);
     scheduleGlassSpecular();
   }
 
@@ -3456,6 +3482,7 @@
   var lastWarnedError = null;
   /** Raw text of the last successfully applied palette, to detect "same version, changed content". */
   var lastRaw = null;
+  var lastRenderETag = '';
 
   function restoreFromCache() {
     var raw = safeGet(CACHE_KEY);
@@ -3642,11 +3669,12 @@
     if (inflight) return;
     if (!force && pollBackoffUntil && Date.now() < pollBackoffUntil) return;
     inflight = true;
-    var url = themeUrl() + '?_=' + Date.now();
+    var url = themeUrl() + '?render=1';
     // Built in, this is a same-origin request: remote / Docker / reverse-proxied
     // windows must send the instance-access session cookie, otherwise
     // InstanceAccessMiddleware returns 401 before routing.
     var opts = { cache: 'no-store', credentials: 'same-origin' };
+    if (!force && lastRenderETag) opts.headers = { 'If-None-Match': lastRenderETag };
     // v0.1.11 P0: release inflight at the end of the chain whether it succeeded,
     // got invalid data, failed on the network or timed out. The old code only reset
     // it in then/catch, so a hung endpoint (fetch pending forever) stalled polling
@@ -3654,6 +3682,8 @@
     var release = function () { inflight = false; };
     var gen = paletteGen;
     var req;
+    var unchanged = false;
+    var receivedETag = '';
     try {
       req = fetchWithTimeout(url, opts, FETCH_TIMEOUT_MS);
     } catch (e) {
@@ -3661,7 +3691,12 @@
       return;
     }
     req.then(function (res) {
+      if (res && res.status === 304) {
+        unchanged = true;
+        return;
+      }
       if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : '?'));
+      if (res.headers && typeof res.headers.get === 'function') receivedETag = res.headers.get('ETag') || '';
       return res.json();
     }).then(function (p) {
       lastFetchAt = Date.now();
@@ -3674,6 +3709,12 @@
       reviveCount = 0;
       reviveAt = 0;
       reviveDelay = REVIVE_BASE_DELAY_MS;
+      // Storage updates can invalidate a pending response, including an ETag hit.
+      if (gen !== paletteGen) return;
+      if (unchanged) {
+        if (!styleIntact() && lastRaw) applyPalette(JSON.parse(lastRaw));
+        return;
+      }
       // ---- Contract validation (v0.1.11): data arrived but invalid -> no self-healing ----
       // Restarting the plugin service only fixes "service missing", not "the
       // returned JSON is broken".
@@ -3686,13 +3727,7 @@
         warnContractOnce('theme.json schema=' + String(p.schema) + ' (this loader only accepts 1)');
         return;
       }
-      // A newer palette arrived from another window while this request was in flight:
-      // this response may predate it. Drop it (no apply, no cache write-back, which would
-      // also bounce the old palette to every other window); the next poll re-reads.
-      if (gen !== paletteGen) {
-        log('drop stale poll response (a newer palette arrived meanwhile)');
-        return;
-      }
+      lastRenderETag = receivedETag;
       rememberAssetMeta(p);
       var raw = '';
       try { raw = JSON.stringify(p); } catch (e) { raw = ''; }
@@ -3775,7 +3810,14 @@
   restoreFromCache();
 
   // 2) Then ask the service for the latest version.
+  function syncWindowDrift() {
+    var root = document.documentElement;
+    if (safeGet(WINDOW_DRIFT_KEY) === '1') root.setAttribute('data-nts-window-drift', '');
+    else root.removeAttribute('data-nts-window-drift');
+  }
+
   function boot() {
+    syncWindowDrift();
     // One "I'm alive" line, visible at a glance in the console when checking
     // "did the app load the script at all".
     try {
@@ -3821,6 +3863,7 @@
 
     // Another same-origin window changed the cache -> follow it (multi-window app)
     window.addEventListener('storage', function (ev) {
+      if (ev && (ev.key === WINDOW_DRIFT_KEY || ev.key === null)) syncWindowDrift();
       if (!ev || ev.key !== CACHE_KEY || !ev.newValue) return;
       try {
         var p = JSON.parse(ev.newValue);
@@ -3830,6 +3873,7 @@
         try { raw = JSON.stringify(p); } catch (e0) { raw = ''; }
         if (raw === lastRaw) return;
         paletteGen += 1; // invalidate a poll still in flight (see fetchPalette)
+        lastRenderETag = '';
         applyPalette(p);
         lastRaw = raw;
       } catch (e) { /* ignore */ }
@@ -3851,7 +3895,12 @@
     /** Refetch the palette immediately */
     refresh: function () { fetchPalette(true); },
     /** Apply a palette object directly (for debugging / manual use) */
-    apply: applyPalette,
+    apply: function (palette) {
+      paletteGen += 1;
+      lastRaw = null;
+      lastRenderETag = '';
+      return applyPalette(palette);
+    },
     /** Clear the variables injected in this window (back to the app's native look; the next poll re-applies automatically) */
     clear: function () {
       removeStyle();
@@ -3859,7 +3908,9 @@
       // "unchanged = no need to re-inject" and the palette would never come back
       // after clear() (only the debug API hits this, but it is well hidden).
       currentVersion = '';
+      paletteGen += 1;
       lastRaw = null;
+      lastRenderETag = '';
       lastApply = null;
     },
     /** updated_at stamp of the current palette (theme.json has no version field since v0.1.5) */

@@ -225,6 +225,62 @@ def test_read_only_endpoints_are_open_but_run_stays_loopback_only(studio):
 
 
 @pytest.mark.unit
+def test_render_palette_uses_conditional_cache_without_editor_data(studio, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers.theme_studio_router import router
+    from theme_studio import materials
+
+    assert theme_studio.run_entry_sync("apply_saved_theme", {"id": "amber-dusk-material"}).ok
+    compiler = materials.compile_materials
+    compiles = []
+
+    def count_compile(config):
+        compiles.append(config)
+        return compiler(config)
+
+    monkeypatch.setattr(materials, "compile_materials", count_compile)
+    app = FastAPI()
+    app.include_router(router)
+    path = "/api/theme_studio/theme.json"
+    with TestClient(app) as client:
+        full = client.get(path).json()
+        assert full["materials"]["enabled"]
+        compiles.clear()
+
+        runtime = client.get(path, params={"render": 1})
+        assert runtime.status_code == 200
+        assert runtime.json() == {key: value for key, value in full.items() if key != "materials"}
+        assert len(compiles) == 1
+        tag = runtime.headers["etag"]
+
+        cached = client.get(path, params={"render": 1}, headers={"If-None-Match": f'W/{tag}'})
+        assert cached.status_code == 304
+        assert not cached.content
+        assert cached.headers["etag"] == tag
+        assert client.get(path, params={"render": 1}).content == runtime.content
+        assert len(compiles) == 1
+
+        # A valid replacement from outside the service must invalidate the cache too.
+        changed = json.loads(studio.theme_path.read_text(encoding="utf-8"))
+        changed["vars"]["--nts-accent"] = "#112233"
+        replacement = studio.theme_path.with_suffix(".replacement")
+        replacement.write_text(json.dumps(changed), encoding="utf-8")
+        replacement.replace(studio.theme_path)
+        fresh = client.get(path, params={"render": 1}, headers={"If-None-Match": tag})
+        assert fresh.status_code == 200
+        assert fresh.headers["etag"] != tag
+        assert fresh.json()["vars"]["--nts-accent"] == "#112233"
+        assert len(compiles) == 2
+
+        monkeypatch.setattr(studio, "_asset_meta", lambda: {"loader_version": "9.0.0"})
+        assets = client.get(path, params={"render": 1}, headers={"If-None-Match": fresh.headers["etag"]})
+        assert assets.status_code == 200
+        assert assets.json()["loader_version"] == "9.0.0"
+
+
+@pytest.mark.unit
 def test_run_rejects_cross_site_and_non_json_mutations(studio):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

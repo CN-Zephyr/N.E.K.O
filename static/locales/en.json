@@ -9726,6 +9726,7 @@
             },
             "editor": {
                 "aria": "Variable editor",
+                "windowDrift": "Window background motion (this device)",
                 "closeNotice": "Dismiss notice",
                 "noMatch": "No matching variables. Try another keyword, or turn off “Changes only”."
             },

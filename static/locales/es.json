@@ -9726,6 +9726,7 @@
             },
             "editor": {
                 "aria": "Editor de variables",
+                "windowDrift": "Movimiento del fondo de la ventana (este dispositivo)",
                 "closeNotice": "Cerrar aviso",
                 "noMatch": "No hay variables que coincidan. Prueba otra palabra clave o desactiva «Solo cambios»."
             },
