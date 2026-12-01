@@ -992,6 +992,7 @@
   }
 
   function removeStyle() {
+    stopBubbleVisibility();
     var el = document.getElementById(STYLE_ID);
     if (el && el.parentNode) el.parentNode.removeChild(el);
     lastAppliedCss = '';
@@ -1401,6 +1402,9 @@
     ]);
     rule(sel(FX_SURFACES, ['caustic'], '::after'), [
       '--nts-anim-caustic: nts-glass-caustic 13s ease-in-out infinite !important;'
+    ]);
+    rule(sel(['[data-nts-fx-offscreen]'], ['sheen', 'caustic'], '::after'), [
+      'animation-play-state: paused !important;'
     ]);
 
     // 7) Noise (::before): only the 5 surfaces with a free pseudo-element; the top
@@ -2157,6 +2161,47 @@
   var glassObserver = null;
   var glassRebuildTimer = 0;
   var glassLastRebuild = 0;
+  var bubbleVisibility = null;
+  var observedBubbles = new Set();
+
+  function stopBubbleVisibility() {
+    if (!bubbleVisibility) return;
+    bubbleVisibility.disconnect();
+    bubbleVisibility = null;
+    observedBubbles.forEach(function (el) { el.removeAttribute('data-nts-fx-offscreen'); });
+    observedBubbles.clear();
+  }
+
+  function syncBubbleVisibility(nodes) {
+    if (!window.IntersectionObserver) return;
+    var root = document.documentElement;
+    var hasMotion = ['l-glass-sheen', 'd-glass-sheen', 'l-glass-caustic', 'd-glass-caustic']
+      .some(function (key) { return root.hasAttribute(GATE_ATTR + key); });
+    if (!hasMotion) { stopBubbleVisibility(); return; }
+    if (!bubbleVisibility) {
+      // The viewport observer also accounts for clipping by nested scroll containers.
+      bubbleVisibility = new window.IntersectionObserver(function (entries, observer) {
+        if (observer !== bubbleVisibility) return;
+        entries.forEach(function (entry) {
+          if (observedBubbles.has(entry.target))
+            entry.target.toggleAttribute('data-nts-fx-offscreen', !entry.isIntersecting);
+        });
+      });
+    }
+    var next = new Set();
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!el.matches('.message-bubble-user, .message-bubble-assistant, .compact-export-history-bubble')) continue;
+      next.add(el);
+      if (!observedBubbles.has(el)) bubbleVisibility.observe(el);
+    }
+    observedBubbles.forEach(function (el) {
+      if (next.has(el)) return;
+      bubbleVisibility.unobserve(el);
+      el.removeAttribute('data-nts-fx-offscreen');
+    });
+    observedBubbles = next;
+  }
 
   function glassNodes() {
     try { return document.querySelectorAll(GLASS_SURFACE_SEL); } catch (e) { return []; }
@@ -2167,9 +2212,10 @@
     glassLastRebuild = Date.now ? Date.now() : new Date().getTime();
     // No DOM sweep without lighting variables: for non-glass themes this would be
     // wasted work every 220ms.
-    if (!glassFxActive()) { glassPanels = []; return; }
+    if (!glassFxActive()) { glassPanels = []; stopBubbleVisibility(); return; }
     ensureGlassContainment();
     var nodes = glassNodes();
+    syncBubbleVisibility(nodes);
     var next = [];
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
